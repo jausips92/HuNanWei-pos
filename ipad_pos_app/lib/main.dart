@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -23,10 +22,6 @@ const _cartBg = Color(0xffebe4d9);
 const _softButton = Color(0xffe7e0d4);
 const _radius = 8.0;
 const _tabletWideBreakpoint = 700.0;
-const _defaultMenuSheetCsvUrl =
-    'https://docs.google.com/spreadsheets/d/EXAMPLE_SHEET_ID/export?format=csv&gid=0';
-const _defaultMenuScriptUrl =
-    'https://script.google.com/macros/s/EXAMPLE_DEPLOYMENT_ID/exec';
 const _defaultReceiptFontFamily = 'Microsoft JhengHei';
 const _receiptFontOptions = <({String label, String family})>[
   (label: '微軟正黑體', family: 'Microsoft JhengHei'),
@@ -290,8 +285,6 @@ class AppSettings {
     required this.cartFontSize,
     required this.cartSize,
     required this.themeColor,
-    required this.menuSheetUrl,
-    required this.menuScriptUrl,
   });
 
   final String printerIp;
@@ -314,8 +307,6 @@ class AppSettings {
   final double cartFontSize;
   final double cartSize;
   final String themeColor;
-  final String menuSheetUrl;
-  final String menuScriptUrl;
 }
 
 String _normalizeOption(String? value,
@@ -433,50 +424,6 @@ bool _parseBoolSetting(String? value, {required bool fallback}) {
     return false;
   }
   return fallback;
-}
-
-int _columnIndex(List<String> header, List<String> aliases) {
-  for (final alias in aliases) {
-    final index = header.indexOf(alias.toLowerCase());
-    if (index != -1) return index;
-  }
-  return -1;
-}
-
-List<List<String>> _parseCsvRows(String source) {
-  final rows = <List<String>>[];
-  var row = <String>[];
-  final cell = StringBuffer();
-  var inQuotes = false;
-
-  for (var i = 0; i < source.length; i++) {
-    final char = source[i];
-    if (char == '"') {
-      if (inQuotes && i + 1 < source.length && source[i + 1] == '"') {
-        cell.write('"');
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char == ',' && !inQuotes) {
-      row.add(cell.toString());
-      cell.clear();
-    } else if ((char == '\n' || char == '\r') && !inQuotes) {
-      if (char == '\r' && i + 1 < source.length && source[i + 1] == '\n') i++;
-      row.add(cell.toString());
-      cell.clear();
-      rows.add(row);
-      row = <String>[];
-    } else {
-      cell.write(char);
-    }
-  }
-
-  if (cell.isNotEmpty || row.isNotEmpty) {
-    row.add(cell.toString());
-    rows.add(row);
-  }
-  return rows;
 }
 
 class OrderReceipt {
@@ -604,10 +551,6 @@ class PosDatabase {
     await db.insert('settings', {'key': 'cart_size', 'value': '1'});
     await db.insert(
         'settings', {'key': 'theme_color', 'value': _defaultThemeColor});
-    await db.insert('settings',
-        {'key': 'menu_sheet_url', 'value': _defaultMenuSheetCsvUrl});
-    await db.insert(
-        'settings', {'key': 'menu_script_url', 'value': _defaultMenuScriptUrl});
   }
 
   Future<List<Category>> categories() async {
@@ -727,8 +670,6 @@ class PosDatabase {
           _normalizeCartFontSize(double.tryParse(map['cart_font_size'] ?? '')),
       cartSize: _normalizeCartSize(double.tryParse(map['cart_size'] ?? '')),
       themeColor: _normalizeThemeColor(map['theme_color']),
-      menuSheetUrl: _defaultMenuSheetCsvUrl,
-      menuScriptUrl: _defaultMenuScriptUrl,
     );
   }
 
@@ -884,178 +825,6 @@ class PosDatabase {
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
-    await db.insert(
-      'settings',
-      {'key': 'menu_sheet_url', 'value': settings.menuSheetUrl.trim()},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    await db.insert(
-      'settings',
-      {'key': 'menu_script_url', 'value': settings.menuScriptUrl.trim()},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-  }
-
-  Future<int> syncMenuFromSheetUrl(String sheetUrl) async {
-    final uri = Uri.tryParse(sheetUrl.trim());
-    if (uri == null || !uri.hasScheme) {
-      throw const FormatException('Google Sheet CSV URL 格式不正確');
-    }
-
-    final client = HttpClient();
-    try {
-      final request =
-          await client.getUrl(uri).timeout(const Duration(seconds: 8));
-      final response =
-          await request.close().timeout(const Duration(seconds: 8));
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw HttpException('Google Sheet 讀取失敗：HTTP ${response.statusCode}');
-      }
-
-      final csvText = await response.transform(utf8.decoder).join();
-      final rows = _parseCsvRows(csvText);
-      if (rows.isEmpty) throw const FormatException('Google Sheet 沒有資料');
-
-      final header =
-          rows.first.map((cell) => cell.trim().toLowerCase()).toList();
-      final categoryIndex =
-          _columnIndex(header, const ['分類', '類別', 'category']);
-      final nameIndex =
-          _columnIndex(header, const ['品項', '商品', '商品名稱', 'name', 'item']);
-      final priceIndex = _columnIndex(header, const ['價格', '單價', 'price']);
-      if (categoryIndex == -1 || nameIndex == -1) {
-        throw const FormatException('Google Sheet 欄位需包含：分類、品項');
-      }
-
-      final parsedRows = <({String category, String name, int price})>[];
-      for (final row in rows.skip(1)) {
-        if (row.every((cell) => cell.trim().isEmpty)) continue;
-        if (row.length <= categoryIndex || row.length <= nameIndex) continue;
-
-        final category = row[categoryIndex].trim();
-        final name = row[nameIndex].trim();
-        final priceText = priceIndex == -1 || row.length <= priceIndex
-            ? ''
-            : row[priceIndex].trim().replaceAll(',', '');
-        final price = int.tryParse(priceText) ?? 0;
-        if (category.isEmpty || name.isEmpty) continue;
-        parsedRows.add((category: category, name: name, price: price));
-      }
-      if (parsedRows.isEmpty)
-        throw const FormatException('Google Sheet 沒有可用商品');
-
-      final db = await database;
-      await db.transaction((txn) async {
-        await txn.delete('products');
-        await txn.delete('categories');
-
-        final categoryIds = <String, int>{};
-        for (var index = 0; index < parsedRows.length; index++) {
-          final row = parsedRows[index];
-          var categoryId = categoryIds[row.category];
-          if (categoryId == null) {
-            categoryId = await txn.insert('categories', {'name': row.category});
-            categoryIds[row.category] = categoryId;
-          }
-          await txn.insert('products', {
-            'category_id': categoryId,
-            'name': row.name,
-            'price': row.price,
-            'sort_order': index
-          });
-        }
-      });
-      return parsedRows.length;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  Future<void> pushMenuToSheetUrl(String scriptUrl) async {
-    final uri = Uri.tryParse(scriptUrl.trim());
-    if (uri == null || !uri.hasScheme) {
-      throw const FormatException('Google Apps Script URL 格式不正確');
-    }
-
-    final categoriesById = {
-      for (final category in await categories()) category.id: category.name
-    };
-    final menuRows = (await products())
-        .map(
-          (product) => {
-            'category': categoriesById[product.categoryId] ?? '',
-            'name': product.name,
-            'price': product.price,
-          },
-        )
-        .where((row) => (row['category'] as String).isNotEmpty)
-        .toList();
-
-    final client = HttpClient();
-    try {
-      final request =
-          await client.postUrl(uri).timeout(const Duration(seconds: 8));
-      request.headers.contentType = ContentType.json;
-      request.write(jsonEncode({'action': 'replaceMenu', 'rows': menuRows}));
-      final response =
-          await request.close().timeout(const Duration(seconds: 12));
-      final responseText = await response.transform(utf8.decoder).join();
-      if (response.statusCode == 302 || response.statusCode == 303) {
-        return;
-      }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw HttpException('Google Sheet 回寫失敗：HTTP ${response.statusCode}');
-      }
-
-      final data = jsonDecode(responseText) as Map<String, Object?>;
-      if (data['ok'] != true) {
-        throw FormatException('${data['error'] ?? 'Google Sheet 回寫失敗'}');
-      }
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  Future<String> nextOrderNumberFromSheetUrl(
-      String scriptUrl, DateTime now) async {
-    final uri = Uri.tryParse(scriptUrl.trim());
-    if (uri == null || !uri.hasScheme) {
-      throw const FormatException('Google Apps Script URL 格式不正確');
-    }
-
-    final dateCode = _dateCode(now);
-    final requestUri = uri.replace(
-      queryParameters: {
-        ...uri.queryParameters,
-        'action': 'nextOrderNumber',
-        'dateCode': dateCode,
-      },
-    );
-
-    final client = HttpClient();
-    try {
-      final request =
-          await client.getUrl(requestUri).timeout(const Duration(seconds: 8));
-      request.followRedirects = true;
-      final response =
-          await request.close().timeout(const Duration(seconds: 12));
-      final responseText = await response.transform(utf8.decoder).join();
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw HttpException('Google Sheet 單號取得失敗：HTTP ${response.statusCode}');
-      }
-
-      final data = jsonDecode(responseText) as Map<String, Object?>;
-      if (data['ok'] != true) {
-        throw FormatException('${data['error'] ?? 'Google Sheet 單號取得失敗'}');
-      }
-      final orderNumber = '${data['orderNumber'] ?? ''}'.trim();
-      if (orderNumber.isEmpty) {
-        throw const FormatException('Google Sheet 單號回傳為空');
-      }
-      return orderNumber;
-    } finally {
-      client.close(force: true);
-    }
   }
 
   Future<String> nextOrderNumber(DateTime now) async {
@@ -1418,19 +1187,15 @@ class _PosHomePageState extends State<PosHomePage> {
     cartFontSize: 18,
     cartSize: 1,
     themeColor: _defaultThemeColor,
-    menuSheetUrl: _defaultMenuSheetCsvUrl,
-    menuScriptUrl: _defaultMenuScriptUrl,
   );
   bool _loading = true;
   bool _checkingOut = false;
-  bool _syncingMenu = false;
   int _categoryViewVersion = 0;
 
   @override
   void initState() {
     super.initState();
     _load();
-    _syncMenuOnStartup();
   }
 
   Future<void> _load() async {
@@ -1458,16 +1223,6 @@ class _PosHomePageState extends State<PosHomePage> {
       _activeAdminCategoryId = nextActiveAdminCategoryId;
       _loading = false;
     });
-  }
-
-  Future<void> _syncMenuOnStartup() async {
-    try {
-      await _database.syncMenuFromSheetUrl(_defaultMenuSheetCsvUrl);
-      if (!mounted) return;
-      await _load();
-    } catch (_) {
-      // Keep the local menu usable when the device is offline or Google Sheet is unreachable.
-    }
   }
 
   List<CartLine> get _cartLines {
@@ -1533,10 +1288,8 @@ class _PosHomePageState extends State<PosHomePage> {
         ),
       _ => _SettingsPage(
           settings: _settings,
-          syncingMenu: _syncingMenu,
           onSave: _saveSettings,
-          onTest: _testPrinter,
-          onSyncMenu: _syncMenu),
+          onTest: _testPrinter),
     };
 
     return Scaffold(
@@ -1623,34 +1376,6 @@ class _PosHomePageState extends State<PosHomePage> {
     _snack('設定已儲存');
   }
 
-  Future<void> _syncMenu(AppSettings settings) async {
-    if (_syncingMenu) return;
-
-    setState(() => _syncingMenu = true);
-    try {
-      await _database.saveSettings(settings);
-      final count =
-          await _database.syncMenuFromSheetUrl(_defaultMenuSheetCsvUrl);
-      _cart.clear();
-      await _load();
-      _snack('菜單已同步：$count 個商品');
-    } catch (error) {
-      _snack('菜單同步失敗：$error');
-    } finally {
-      if (mounted) setState(() => _syncingMenu = false);
-    }
-  }
-
-  Future<void> _pushMenuIfConfigured() async {
-    if (_defaultMenuScriptUrl.trim().isEmpty) return;
-    try {
-      await _database.pushMenuToSheetUrl(_defaultMenuScriptUrl);
-      _snack('菜單已同步回 Google Sheet');
-    } catch (error) {
-      _snack('本機已更新，但同步 Google Sheet 失敗：$error');
-    }
-  }
-
   Future<void> _testPrinter(AppSettings settings) async {
     try {
       final socket = await Socket.connect(
@@ -1680,7 +1405,6 @@ class _PosHomePageState extends State<PosHomePage> {
       await _database.updateCategory(category, name.trim());
     }
     await _load();
-    await _pushMenuIfConfigured();
   }
 
   Future<void> _deleteCategory(Category category) async {
@@ -1693,7 +1417,6 @@ class _PosHomePageState extends State<PosHomePage> {
     _cart.removeWhere(
         (productId, _) => !_products.any((product) => product.id == productId));
     await _load();
-    await _pushMenuIfConfigured();
   }
 
   Future<void> _editProduct([Product? product]) async {
@@ -1719,7 +1442,6 @@ class _PosHomePageState extends State<PosHomePage> {
     }
     _activeAdminCategoryId = result.categoryId;
     await _load();
-    await _pushMenuIfConfigured();
   }
 
   Future<void> _deleteProduct(Product product) async {
@@ -1729,7 +1451,6 @@ class _PosHomePageState extends State<PosHomePage> {
     await _database.deleteProduct(product);
     setState(() => _cart.remove(product.id));
     await _load();
-    await _pushMenuIfConfigured();
   }
 
   Future<void> _reorderProducts(
@@ -1747,7 +1468,6 @@ class _PosHomePageState extends State<PosHomePage> {
     reordered.insert(newIndex, moved);
     await _database.updateProductOrder(reordered);
     await _load();
-    await _pushMenuIfConfigured();
   }
 
   Future<String?> _textDialog(
@@ -2346,16 +2066,12 @@ class _QuantityButton extends StatelessWidget {
 class _SettingsPage extends StatefulWidget {
   const _SettingsPage(
       {required this.settings,
-      required this.syncingMenu,
       required this.onSave,
-      required this.onTest,
-      required this.onSyncMenu});
+      required this.onTest});
 
   final AppSettings settings;
-  final bool syncingMenu;
   final ValueChanged<AppSettings> onSave;
   final ValueChanged<AppSettings> onTest;
-  final ValueChanged<AppSettings> onSyncMenu;
 
   @override
   State<_SettingsPage> createState() => _SettingsPageState();
@@ -2647,24 +2363,7 @@ class _SettingsPageState extends State<_SettingsPage> {
           ),
         ]),
         const SizedBox(height: 18),
-        section('同步與儲存', [
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: widget.syncingMenu
-                  ? null
-                  : () => widget.onSyncMenu(_settings()),
-              style: _secondaryButtonStyle(foregroundColor: _greenDark),
-              icon: widget.syncingMenu
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.sync),
-              label: Text(widget.syncingMenu ? '同步中...' : '同步 Google Sheet 菜單'),
-            ),
-          ),
-          const SizedBox(height: 12),
+        section('儲存與連線', [
           Row(
             children: [
               Expanded(
@@ -2720,8 +2419,6 @@ class _SettingsPageState extends State<_SettingsPage> {
       cartSize:
           _normalizeCartSize(double.tryParse(_cartSizeController.text.trim())),
       themeColor: _normalizeThemeColor(_themeColor),
-      menuSheetUrl: _defaultMenuSheetCsvUrl,
-      menuScriptUrl: _defaultMenuScriptUrl,
     );
   }
 }
