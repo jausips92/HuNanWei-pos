@@ -37,3 +37,16 @@ release/
 **/android/app/profile/
 **/android/app/release/
 **/ios/Flutter/.last_build_id
+
+# Private signing material and local data
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.csr
+*.mobileprovision
+*.provisionprofile
+*.keystore
+*.jks
+/data/

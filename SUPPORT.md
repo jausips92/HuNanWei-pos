@@ -4,9 +4,7 @@ yupos is a restaurant POS app for ordering, cart management, menu editing, and n
 
 ## Contact
 
-For support, contact the developer:
-
-- Email: support@example.com
+For questions or bug reports, open an issue in this repository. Include reproduction steps and remove personal data from logs or screenshots before posting.
 
 ## Basic Troubleshooting
 

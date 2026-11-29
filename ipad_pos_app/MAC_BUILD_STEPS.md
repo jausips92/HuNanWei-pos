@@ -29,3 +29,5 @@ Windows 無法執行 `flutter build ipa`，因為 iOS 簽名與封裝需要 macO
 iOS 版與 Android APK 使用同一份 Flutter 程式，已改成 80mm 熱感紙寬的圖片列印模式，避免中文亂碼並保留文字大小、置中與自動裁切。
 
 若修改過列印格式，必須重新在 Mac 上 Run 或重新打包 IPA，已安裝在 iPad 上的舊 App 不會自動更新。
+
+此儲存庫使用範例 Bundle ID `com.example.restaurantpos`。正式簽署前，請將 Xcode 專案與 `codemagic.yaml` 的 Bundle ID 設定為自己的 App 識別碼，並在 CI 平台管理簽署環境變數；請勿將金鑰、憑證或私人聯絡資訊提交至 Git。現有 App 的更新必須使用原本註冊的 Bundle ID。

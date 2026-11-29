@@ -59,3 +59,7 @@ Apple can reject the unlisted request if the app is still beta, prerelease, or n
 ## 6. If the first Codemagic submission fails
 
 The most common first-run issue is missing App Store Connect metadata, not the build itself. Finish the required screenshots, privacy, category, pricing, and review fields in App Store Connect, then run Codemagic again.
+
+## Public repository template
+
+The Bundle ID in this repository is an example. Before signing or publishing, configure your own registered Bundle ID in both the Xcode project and codemagic.yaml. Updates to an existing app must use its original registered Bundle ID. Store signing credentials in the CI environment, never in source control.
